@@ -1,5 +1,6 @@
 //! Training data: a flat token stream with random contiguous chunks.
 
+use crate::tokenizer::Bpe;
 use crate::util::Rng;
 
 pub struct Dataset {
@@ -7,9 +8,9 @@ pub struct Dataset {
 }
 
 impl Dataset {
-    pub fn from_text(text: &str) -> Self {
+    pub fn from_text(text: &str, bpe: &Bpe) -> Self {
         Dataset {
-            tokens: crate::tokenizer::encode(text),
+            tokens: bpe.encode(text),
         }
     }
 

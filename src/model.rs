@@ -37,7 +37,7 @@ impl Config {
     /// Default "Runner-1M" configuration: 984,192 parameters, 100k context window.
     pub fn runner_1m() -> Self {
         Config {
-            vocab: crate::tokenizer::VOCAB,
+            vocab: 256, // byte-level default
             d_model: 128,
             n_layers: 4,
             n_heads: 4,

@@ -13,6 +13,7 @@ use model::{Config, Params};
 use optim::AdamW;
 use std::path::Path;
 use std::time::Instant;
+use tokenizer::Bpe;
 use util::{flag, flag_f32, flag_u64, flag_usize, Rng};
 
 fn main() {
@@ -22,6 +23,7 @@ fn main() {
         "info" => cmd_info(),
         "train" => cmd_train(&args[2..]),
         "generate" => cmd_generate(&args[2..]),
+        "bpe-debug" => cmd_bpe_debug(&args[2..]),
         "help" | "--help" | "-h" => print_help(),
         other => {
             eprintln!("unknown command: {other}");
@@ -51,6 +53,35 @@ NOTES:
   * --window N enables sliding-window attention (0 = full causal attention).
 "#
     );
+}
+
+fn cmd_bpe_debug(args: &[String]) {
+    let bpe_path = flag(args, "--bpe").unwrap_or_else(|| {
+        eprintln!("--bpe <file> is required");
+        std::process::exit(1);
+    });
+    let text = flag(args, "--text").unwrap_or_else(|| "the quick brown fox".to_string());
+
+    let bpe = Bpe::load(Path::new(&bpe_path)).unwrap_or_else(|e| {
+        eprintln!("cannot load BPE {bpe_path}: {e}");
+        std::process::exit(1);
+    });
+
+    println!("BPE file: {bpe_path}");
+    println!("  merges: {}", bpe.merges.len());
+    println!("  vocab: {}", bpe.vocab.len());
+    println!("  bytes_to_id entries: {}", bpe.bytes_to_id.len());
+
+    let tokens = bpe.encode(&text);
+    println!("\nEncoding \"{text}\":");
+    println!("  tokens: {:?}", tokens);
+    println!("  decoded: \"{}\"", bpe.decode(&tokens));
+
+    // Show first few vocab tokens
+    println!("\nFirst 10 vocab tokens:");
+    for (i, tok) in bpe.vocab.iter().take(10).enumerate() {
+        println!("  {}: {:?}", i, String::from_utf8_lossy(tok));
+    }
 }
 
 fn cmd_info() {
@@ -87,18 +118,41 @@ fn cmd_train(args: &[String]) {
     let save_every = flag_usize(args, "--save-every", 0);
     let init = flag(args, "--init");
     let rope_base = flag_f32(args, "--rope-base", 1_000_000.0);
+    let bpe_path = flag(args, "--bpe");
+    let bpe_out = flag(args, "--bpe-out");
 
     let text = std::fs::read_to_string(data_path).unwrap_or_else(|e| {
         eprintln!("cannot read data file: {e}");
         std::process::exit(1);
     });
-    let ds = Dataset::from_text(&text);
+    
+    let bpe = if let Some(ref path) = bpe_path {
+        Bpe::load(Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("cannot load BPE {path}: {e}");
+            std::process::exit(1);
+        })
+    } else {
+        let mut b = Bpe::new();
+        b.train(&text, 4096);
+        b
+    };
+    
+    if let Some(ref path) = bpe_out {
+        bpe.save(Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("cannot save BPE {path}: {e}");
+            std::process::exit(1);
+        });
+        eprintln!("saved BPE to {path}");
+    }
+    
+    let ds = Dataset::from_text(&text, &bpe);
     println!("dataset: {} tokens", ds.tokens.len());
 
     let mut cfg = Config::runner_1m();
     cfg.max_seq_len = max_seq;
     cfg.rope_base = rope_base;
     cfg.window = if window == 0 { None } else { Some(window) };
+    cfg.vocab = 256 + bpe.vocab.len();
     if seq > cfg.max_seq_len {
         eprintln!("--seq {seq} exceeds --max-seq {}", cfg.max_seq_len);
         std::process::exit(1);
@@ -117,7 +171,7 @@ fn cmd_train(args: &[String]) {
                 || icfg.d_ff != cfg.d_ff
                 || icfg.vocab != cfg.vocab
             {
-                eprintln!("--init checkpoint architecture does not match Runner-1M");
+                eprintln!("--init checkpoint architecture does not match");
                 std::process::exit(1);
             }
             println!("resumed weights from {path}");
@@ -127,8 +181,10 @@ fn cmd_train(args: &[String]) {
     };
     let mut opt = AdamW::new(&p, lr, wd);
     println!(
-        "training Runner-1M ({} params) for {steps} steps, seq={seq}, batch={batch}, lr={lr}",
-        p.num_params()
+        "training {} ({} params, vocab {}) for {steps} steps, seq={seq}, batch={batch}, lr={lr}",
+        if bpe_path.is_some() { "BPE model".to_string() } else { "Runner-1M".to_string() },
+        p.num_params(),
+        cfg.vocab
     );
 
     let t0 = Instant::now();
@@ -210,14 +266,25 @@ fn cmd_generate(args: &[String]) {
     let n_tokens = flag_usize(args, "--tokens", 200);
     let temp = flag_f32(args, "--temp", 0.8);
     let seed = flag_u64(args, "--seed", 7);
+    let bpe_path = flag(args, "--bpe");
 
     let (cfg, p) = serialize::load(Path::new(&model_path)).unwrap_or_else(|e| {
         eprintln!("cannot load model: {e}");
         std::process::exit(1);
     });
 
+    let bpe = if let Some(path) = bpe_path {
+        Bpe::load(Path::new(&path)).unwrap_or_else(|e| {
+            eprintln!("cannot load BPE {path}: {e}");
+            std::process::exit(1);
+        })
+    } else {
+        // Default: byte-level
+        Bpe::new()
+    };
+
     let mut rng = Rng::new(seed);
-    let mut tokens = tokenizer::encode(&prompt);
+    let mut tokens = bpe.encode(&prompt);
     if tokens.is_empty() {
         tokens.push(b'\n' as usize);
     }
@@ -241,6 +308,6 @@ fn cmd_generate(args: &[String]) {
         logits = model::forward_step(&cfg, &p, next, pos, &mut kv);
     }
 
-    print!("{}", tokenizer::decode(&out));
+    print!("{}", bpe.decode(&out));
     println!();
 }
