@@ -1,0 +1,6 @@
+/target
+*.bin
+*.tmp
+think.md
+context.md
+data/
