@@ -1249,6 +1249,76 @@ mod tests {
         eprintln!("gradient check passed: {checked} entries, max rel err {max_rel:.4}");
     }
 
+    #[test]
+    fn gradient_check_full_scale() {
+        let cfg = Config::runner_1m();
+        let mut rng = Rng::new(1234);
+        let p = Params::init(&cfg, &mut rng);
+        let tokens: Vec<usize> = vec![65, 66, 67, 68, 69, 70];
+        let targets: Vec<usize> = vec![66, 67, 68, 69, 70, 71];
+
+        let cache = forward(&cfg, &p, &tokens);
+        let (dl, _loss, _) = dlogits_ce(&cache.logits, &targets, tokens.len(), cfg.vocab);
+        let grad = backward(&cfg, &p, &cache, &dl);
+
+        let eps = 1e-3f32;
+        let names = param_names(&cfg);
+        let mut p2 = Params::zeros(&cfg);
+        for (dst, src) in p2.tensors_mut().iter_mut().zip(p.tensors().iter()) {
+            dst.copy_from_slice(src);
+        }
+        let mut p2_tensors: Vec<Vec<f32>> = p2.tensors().iter().map(|t| t.to_vec()).collect();
+        let grad_tensors: Vec<Vec<f32>> = grad.tensors().iter().map(|t| t.to_vec()).collect();
+        let mut max_rel = 0.0f32;
+        let mut checked = 0usize;
+        for (ti, (tensor, g_tensor)) in p2_tensors.iter_mut().zip(grad_tensors.iter()).enumerate() {
+            let n = tensor.len();
+            let step = (n / 5).max(1);
+            let mut i = 0;
+            while i < n {
+                let orig = tensor[i];
+                tensor[i] = orig + eps;
+                {
+                    let mut dsts = p2.tensors_mut();
+                    dsts[ti].copy_from_slice(tensor);
+                }
+                let lp = loss_of(&cfg, &p2, &tokens, &targets);
+                tensor[i] = orig - eps;
+                {
+                    let mut dsts = p2.tensors_mut();
+                    dsts[ti].copy_from_slice(tensor);
+                }
+                let lm = loss_of(&cfg, &p2, &tokens, &targets);
+                tensor[i] = orig;
+                {
+                    let mut dsts = p2.tensors_mut();
+                    dsts[ti].copy_from_slice(tensor);
+                }
+                let num = (lp - lm) / (2.0 * eps);
+                let ana = g_tensor[i];
+                let denom = num.abs().max(ana.abs()).max(1e-2);
+                let rel = (num - ana).abs() / denom;
+                if rel > max_rel {
+                    max_rel = rel;
+                }
+                let abs_diff = (num - ana).abs();
+                assert!(
+                    rel < 5e-2 || abs_diff < 1e-3,
+                    "grad mismatch in {}[{}]: numeric={} analytic={} rel={} abs={}",
+                    names[ti],
+                    i,
+                    num,
+                    ana,
+                    rel,
+                    abs_diff
+                );
+                checked += 1;
+                i += step;
+            }
+        }
+        eprintln!("full-scale gradient check passed: {checked} entries, max rel err {max_rel:.4}");
+    }
+
     fn param_names(cfg: &Config) -> Vec<String> {
         let mut v = vec!["tok_emb".to_string(), "ln_f".to_string(), "lm_head".to_string()];
         for l in 0..cfg.n_layers {

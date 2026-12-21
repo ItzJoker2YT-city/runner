@@ -41,7 +41,7 @@ USAGE:
                   [--batch 1] [--seed 1337] [--out runner.bin]
                   [--window 0] [--max-seq 100000] [--log-every 10]
                   [--wd 0.01] [--clip 1.0] [--save-every 0]
-                  [--init <checkpoint>]
+                  [--init <checkpoint>] [--rope-base 1000000]
   runner generate --model <file> --prompt "text" [--tokens 200]
                   [--temp 0.8] [--seed 7]
 
@@ -86,6 +86,7 @@ fn cmd_train(args: &[String]) {
     let clip = flag_f32(args, "--clip", 1.0);
     let save_every = flag_usize(args, "--save-every", 0);
     let init = flag(args, "--init");
+    let rope_base = flag_f32(args, "--rope-base", 1_000_000.0);
 
     let text = std::fs::read_to_string(data_path).unwrap_or_else(|e| {
         eprintln!("cannot read data file: {e}");
@@ -96,6 +97,7 @@ fn cmd_train(args: &[String]) {
 
     let mut cfg = Config::runner_1m();
     cfg.max_seq_len = max_seq;
+    cfg.rope_base = rope_base;
     cfg.window = if window == 0 { None } else { Some(window) };
     if seq > cfg.max_seq_len {
         eprintln!("--seq {seq} exceeds --max-seq {}", cfg.max_seq_len);
