@@ -24,6 +24,7 @@ fn main() {
         "train" => cmd_train(&args[2..]),
         "generate" => cmd_generate(&args[2..]),
         "bpe-debug" => cmd_bpe_debug(&args[2..]),
+        "stats" => cmd_stats(&args[2..]),
         "help" | "--help" | "-h" => print_help(),
         other => {
             eprintln!("unknown command: {other}");
@@ -44,11 +45,16 @@ USAGE:
                   [--window 0] [--max-seq 100000] [--log-every 10]
                   [--wd 0.01] [--clip 1.0] [--save-every 0]
                   [--init <checkpoint>] [--rope-base 1000000]
+                  [--bpe <file>] [--bpe-out <file>]
   runner generate --model <file> --prompt "text" [--tokens 200]
-                  [--temp 0.8] [--seed 7]
+                  [--temp 0.8] [--seed 7] [--bpe <file>]
+  runner bpe-debug --bpe <file> [--text "text"]
+  runner stats    --data <file> --bpe <file>
 
 NOTES:
-  * Byte-level tokenizer (vocab 256), so any UTF-8 text works.
+  * Without --bpe, training uses a byte-level tokenizer (vocab 256).
+  * With --bpe <file>, a BPE tokenizer is used (learned or loaded).
+  * --bpe-out <file> saves the learned BPE tokenizer to a file.
   * Default model: Runner-1M, 984,192 parameters, 100,000-token context window.
   * --window N enables sliding-window attention (0 = full causal attention).
 "#
@@ -82,6 +88,61 @@ fn cmd_bpe_debug(args: &[String]) {
     for (i, tok) in bpe.vocab.iter().take(10).enumerate() {
         println!("  {}: {:?}", i, String::from_utf8_lossy(tok));
     }
+}
+
+fn cmd_stats(args: &[String]) {
+    let data_path = flag(args, "--data").unwrap_or_else(|| {
+        eprintln!("--data <file> is required");
+        std::process::exit(1);
+    });
+    let bpe_path = flag(args, "--bpe").unwrap_or_else(|| {
+        eprintln!("--bpe <file> is required");
+        std::process::exit(1);
+    });
+    let text = std::fs::read_to_string(&data_path).unwrap_or_else(|e| {
+        eprintln!("cannot read data file: {e}");
+        std::process::exit(1);
+    });
+    let bpe = Bpe::load(Path::new(&bpe_path)).unwrap_or_else(|e| {
+        eprintln!("cannot load BPE {bpe_path}: {e}");
+        std::process::exit(1);
+    });
+    let tokens = bpe.encode(&text);
+    let v = 256 + bpe.vocab.len();
+    let n = tokens.len() as f64;
+
+    let mut counts = vec![0u64; v];
+    for &t in &tokens {
+        counts[t] += 1;
+    }
+    let mut h1 = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = c as f64 / n;
+            h1 -= p * p.ln();
+        }
+    }
+
+    let mut bi: std::collections::HashMap<(usize, usize), u64> = std::collections::HashMap::new();
+    for w in tokens.windows(2) {
+        *bi.entry((w[0], w[1])).or_insert(0) += 1;
+    }
+    let mut h2 = 0.0f64;
+    for (&(a, _b), &c) in &bi {
+        let p_ab = c as f64 / (n - 1.0);
+        let p_a = counts[a] as f64 / n;
+        h2 -= p_ab * (p_ab / p_a).ln();
+    }
+
+    println!("corpus      : {data_path} ({} bytes)", text.len());
+    println!("bpe         : {bpe_path} (vocab {v})");
+    println!("tokens      : {}", tokens.len());
+    println!("bytes/token : {:.3}", text.len() as f64 / n);
+    println!("uniform     : {:.4} nats/token", (v as f64).ln());
+    println!("unigram H   : {:.4} nats/token", h1);
+    println!("bigram H    : {:.4} nats/token", h2);
+    println!("unigram H   : {:.4} nats/byte", h1 / (text.len() as f64 / n));
+    println!("bigram H    : {:.4} nats/byte", h2 / (text.len() as f64 / n));
 }
 
 fn cmd_info() {
